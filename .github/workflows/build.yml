@@ -1,0 +1,329 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Create project files
+        run: |
+          cat > settings.gradle.kts << 'EOF_0'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "OneLauncher"
+          include(":app")
+          EOF_0
+          cat > build.gradle.kts << 'EOF_1'
+          plugins {
+              id("com.android.application") version "8.5.0" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF_1
+          cat > gradle.properties << 'EOF_2'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF_2
+          mkdir -p app
+          cat > app/build.gradle.kts << 'EOF_3'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.example.onelauncher"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.example.onelauncher"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          EOF_3
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml << 'EOF_4'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+                  <intent><action android:name="android.intent.action.DIAL" /></intent>
+                  <intent><action android:name="android.intent.action.SENDTO" /><data android:scheme="smsto" /></intent>
+                  <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="https" /></intent>
+                  <intent><action android:name="android.media.action.STILL_IMAGE_CAMERA" /></intent>
+              </queries>
+
+              <application
+                  android:label="One Launcher"
+                  android:icon="@android:drawable/sym_def_app_icon"
+                  android:theme="@android:style/Theme.Material.Wallpaper.NoTitleBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:stateNotNeeded="true"
+                      android:excludeFromRecents="true"
+                      android:screenOrientation="portrait">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.HOME" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_4
+          mkdir -p app/src/main/java/com/example/onelauncher
+          cat > app/src/main/java/com/example/onelauncher/MainActivity.kt << 'EOF_5'
+          package com.example.onelauncher
+
+          import android.app.Activity
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.graphics.Color
+          import android.graphics.drawable.GradientDrawable
+          import android.os.Bundle
+          import android.text.Editable
+          import android.text.TextWatcher
+          import android.view.Gravity
+          import android.view.GestureDetector
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.*
+
+          data class AppItem(val label: String, val pkg: String, val intent: Intent, val icon: android.graphics.drawable.Drawable)
+
+          class MainActivity : Activity() {
+
+              private lateinit var root: FrameLayout
+              private lateinit var drawer: LinearLayout
+              private lateinit var grid: GridView
+              private lateinit var gestures: GestureDetector
+              private var allApps = listOf<AppItem>()
+              private var shown = listOf<AppItem>()
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.decorView.systemUiVisibility =
+                      View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+
+                  allApps = loadApps()
+                  shown = allApps
+
+                  root = FrameLayout(this)
+                  root.addView(buildHome())
+                  buildDrawer()
+                  root.addView(drawer)
+                  setContentView(root)
+
+                  gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+                      override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+                          if (vy < -1200) { openDrawer(); return true }
+                          if (vy > 1200 && drawer.visibility == View.VISIBLE && !grid.canScrollVertically(-1)) {
+                              closeDrawer(); return true
+                          }
+                          return false
+                      }
+                  })
+              }
+
+              override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+                  gestures.onTouchEvent(ev)
+                  return super.dispatchTouchEvent(ev)
+              }
+
+              // ---------- Data ----------
+              private fun loadApps(): List<AppItem> {
+                  val pm = packageManager
+                  val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                  return pm.queryIntentActivities(main, 0)
+                      .filter { it.activityInfo.packageName != packageName }
+                      .map {
+                          val i = pm.getLaunchIntentForPackage(it.activityInfo.packageName) ?: Intent()
+                          AppItem(it.loadLabel(pm).toString(), it.activityInfo.packageName, i, it.loadIcon(pm))
+                      }
+                      .sortedBy { it.label.lowercase() }
+              }
+
+              private fun launch(a: AppItem) {
+                  try { startActivity(a.intent) } catch (e: Exception) {
+                      Toast.makeText(this, "খোলা যায়নি", Toast.LENGTH_SHORT).show()
+                  }
+              }
+
+              // ---------- Home screen ----------
+              private fun buildHome(): View {
+                  val home = FrameLayout(this)
+
+                  // Dock (Samsung-style rounded translucent bar)
+                  val dock = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER
+                      setPadding(dp(8), dp(10), dp(8), dp(10))
+                      background = GradientDrawable().apply {
+                          cornerRadius = dp(28).toFloat()
+                          setColor(0x44FFFFFF)
+                      }
+                  }
+                  val dockIntents = listOf(
+                      Intent(Intent.ACTION_DIAL),
+                      Intent(Intent.ACTION_SENDTO, android.net.Uri.parse("smsto:")),
+                      Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://")),
+                      Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+                  )
+                  val dockApps = dockIntents.mapNotNull { resolveApp(it) }.ifEmpty { allApps.take(4) }
+                  dockApps.forEach { a ->
+                      dock.addView(appView(a, false), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                  }
+                  home.addView(dock, FrameLayout.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM
+                  ).apply { setMargins(dp(16), 0, dp(16), dp(28)) })
+
+                  // Hint: swipe up
+                  val hint = TextView(this).apply {
+                      text = "⌃"
+                      setTextColor(Color.WHITE)
+                      textSize = 20f
+                      gravity = Gravity.CENTER
+                  }
+                  home.addView(hint, FrameLayout.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM
+                  ).apply { bottomMargin = dp(4) })
+
+                  return home
+              }
+
+              private fun resolveApp(i: Intent): AppItem? {
+                  val ri = packageManager.resolveActivity(i, 0) ?: return null
+                  val pkg = ri.activityInfo.packageName
+                  if (pkg == "android") return null
+                  return allApps.firstOrNull { it.pkg == pkg }
+              }
+
+              // ---------- App drawer ----------
+              private fun buildDrawer() {
+                  drawer = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setBackgroundColor(0xE6F6F6F6.toInt())
+                      setPadding(dp(12), dp(48), dp(12), 0)
+                      visibility = View.GONE
+                  }
+
+                  val search = EditText(this).apply {
+                      hint = "অ্যাপ খুঁজুন"
+                      setSingleLine()
+                      setPadding(dp(20), dp(12), dp(20), dp(12))
+                      background = GradientDrawable().apply {
+                          cornerRadius = dp(24).toFloat()
+                          setColor(Color.WHITE)
+                      }
+                      addTextChangedListener(object : TextWatcher {
+                          override fun afterTextChanged(s: Editable?) {
+                              val q = s.toString().trim().lowercase()
+                              shown = if (q.isEmpty()) allApps else allApps.filter { it.label.lowercase().contains(q) }
+                              (grid.adapter as BaseAdapter).notifyDataSetChanged()
+                          }
+                          override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                          override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                      })
+                  }
+                  drawer.addView(search, LinearLayout.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                  ).apply { bottomMargin = dp(12) })
+
+                  grid = GridView(this).apply {
+                      numColumns = 4
+                      verticalSpacing = dp(8)
+                      selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+                      adapter = object : BaseAdapter() {
+                          override fun getCount() = shown.size
+                          override fun getItem(p: Int) = shown[p]
+                          override fun getItemId(p: Int) = p.toLong()
+                          override fun getView(p: Int, v: View?, parent: ViewGroup) = appView(shown[p], true, Color.BLACK)
+                      }
+                  }
+                  drawer.addView(grid, LinearLayout.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+                  ))
+              }
+
+              private fun appView(a: AppItem, label: Boolean, textColor: Int = Color.WHITE): View {
+                  val l = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER
+                      setPadding(0, dp(6), 0, dp(6))
+                      setOnClickListener { closeDrawer(); launch(a) }
+                  }
+                  l.addView(ImageView(this).apply { setImageDrawable(a.icon) }, LinearLayout.LayoutParams(dp(54), dp(54)))
+                  if (label) {
+                      l.addView(TextView(this).apply {
+                          text = a.label
+                          setTextColor(textColor)
+                          textSize = 12f
+                          maxLines = 1
+                          ellipsize = android.text.TextUtils.TruncateAt.END
+                          gravity = Gravity.CENTER
+                      })
+                  }
+                  return l
+              }
+
+              private fun openDrawer() {
+                  if (drawer.visibility == View.VISIBLE) return
+                  drawer.translationY = resources.displayMetrics.heightPixels.toFloat()
+                  drawer.visibility = View.VISIBLE
+                  drawer.animate().translationY(0f).setDuration(250).start()
+              }
+
+              private fun closeDrawer() {
+                  if (drawer.visibility != View.VISIBLE) return
+                  drawer.animate().translationY(resources.displayMetrics.heightPixels.toFloat())
+                      .setDuration(200).withEndAction { drawer.visibility = View.GONE }.start()
+              }
+
+              override fun onBackPressed() {
+                  if (drawer.visibility == View.VISIBLE) closeDrawer()
+                  // হোম স্ক্রিনে ব্যাক চাপলে কিছু হবে না (লঞ্চারের জন্য স্বাভাবিক)
+              }
+
+              override fun onNewIntent(intent: Intent?) {
+                  super.onNewIntent(intent)
+                  if (intent?.action == Intent.ACTION_MAIN) closeDrawer()
+              }
+          }
+          EOF_5
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OneLauncher-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
